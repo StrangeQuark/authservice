@@ -12,6 +12,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.security.core.AuthenticationException;
 import java.util.Map;
 
 @Service
@@ -41,6 +42,13 @@ public class ServiceAccountService {
         LOGGER.info("Attempting to authenticate service account request");
 
         try {
+            if(serviceAccountRequest == null)
+                throw new IllegalArgumentException("Service account request is required");
+            if(serviceAccountRequest.getClientId() == null || serviceAccountRequest.getClientId().isBlank())
+                throw new IllegalArgumentException("Client ID is required");
+            if(serviceAccountRequest.getClientPassword() == null || serviceAccountRequest.getClientPassword().isBlank())
+                throw new IllegalArgumentException("Client password is required");
+
             //Get the service account, throw an exception if the clientId is not found
             ServiceAccount serviceAccount = serviceAccountRepository.findByClientId(serviceAccountRequest.getClientId())
                     .orElseThrow(() -> new UsernameNotFoundException("Service account not found"));
@@ -58,10 +66,18 @@ public class ServiceAccountService {
             //Return a 200 response with the JWT refresh token
             LOGGER.info("Service account authentication successful");
             return ResponseEntity.ok(new AuthenticationResponse(accessToken));
-        } catch (Exception ex) {
+        } catch(AuthenticationException ex) {
             LOGGER.error("Failed to authenticate service account: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(401).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to authenticate service account: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to authenticate service account: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to authenticate service account"));
         }
     }
 }

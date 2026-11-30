@@ -14,6 +14,7 @@ import com.strangequark.authservice.utility.FileUtility;
 import com.strangequark.authservice.utility.VaultUtility;
 import com.strangequark.authservice.utility.VpnUtility;
 import com.strangequark.authservice.utility.TelemetryUtility;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.http.Cookie;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,8 +29,16 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.util.List;
 import java.util.HashSet;
@@ -37,6 +46,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.NoSuchElementException;
 
 /**
  * {@link Service} for manipulating {@link User} objects
@@ -125,10 +135,18 @@ public class UserService {
      * Business logic updating user's password
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> updatePassword(UserRequest userRequest) {
         LOGGER.info("Attempting to update password");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if(userRequest.getPassword() == null || userRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password is required");
+            if(userRequest.getNewPassword() == null || userRequest.getNewPassword().isBlank())
+                throw new IllegalArgumentException("New password is required");
+
             String authToken = getAuthToken();
 
             //Authenticate the user, throw an AuthenticationException if the username and password combination are incorrect
@@ -157,10 +175,26 @@ public class UserService {
             return ResponseEntity.ok()
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("refresh_token", refreshToken, true).toString())
                     .body(new UserResponse("Password successfully updated"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to update user password: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to update user password"));
         }
     }
 
@@ -168,10 +202,16 @@ public class UserService {
      * Business logic adding authorities to a user
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> addAuthorizationsToUser(UserRequest userRequest) {
         LOGGER.info("Attempting to add authorizations to user");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+
             String authToken = getAuthToken();
 
             //Get the user, throw an exception if the username is not found
@@ -181,19 +221,21 @@ public class UserService {
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             if(requestingUser.getRole() != Role.SUPER)
-                throw new RuntimeException("Only SUPER users can add authorizations");
+                throw new AccessDeniedException("Only SUPER users can add authorizations");
 
             if(userRequest.getAuthorizations() == null || userRequest.getAuthorizations().isEmpty())
-                throw new RuntimeException("Authorizations are required");
+                throw new IllegalArgumentException("Authorizations are required");
 
             Set<Authorization> authorizations = new HashSet<>();
 
             for(String authorizationName : userRequest.getAuthorizations()) {
+                if(authorizationName == null || authorizationName.isBlank())
+                    throw new IllegalArgumentException("Authorization name is required");
                 Authorization authorization = authorizationRepository.findByName(authorizationName)
-                        .orElseThrow(() -> new RuntimeException("Authorization was not found"));
+                        .orElseThrow(() -> new NoSuchElementException("Authorization was not found"));
 
                 authorizations.add(authorization);
             }
@@ -211,10 +253,36 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("Authorization successfully added");
             return ResponseEntity.ok(new UserResponse("Authorizations successfully added"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to add authorizations to user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to add authorizations to user"));
         }
     }
 
@@ -222,10 +290,16 @@ public class UserService {
      * Business logic for removing authorities from a user
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> removeAuthorizations(UserRequest userRequest) {
         LOGGER.info("Attempting to remove authorizations from user");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+
             String authToken = getAuthToken();
 
             //Get the user, throw an exception if the username is not found
@@ -235,19 +309,21 @@ public class UserService {
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             if(requestingUser.getRole() != Role.SUPER)
-                throw new RuntimeException("Only SUPER users can remove authorizations");
+                throw new AccessDeniedException("Only SUPER users can remove authorizations");
 
             if(userRequest.getAuthorizations() == null || userRequest.getAuthorizations().isEmpty())
-                throw new RuntimeException("Authorizations are required");
+                throw new IllegalArgumentException("Authorizations are required");
 
             Set<Authorization> authorizations = new HashSet<>();
 
             for(String authorizationName : userRequest.getAuthorizations()) {
+                if(authorizationName == null || authorizationName.isBlank())
+                    throw new IllegalArgumentException("Authorization name is required");
                 Authorization authorization = authorizationRepository.findByName(authorizationName)
-                        .orElseThrow(() -> new RuntimeException("Authorization was not found"));
+                        .orElseThrow(() -> new NoSuchElementException("Authorization was not found"));
 
                 authorizations.add(authorization);
             }
@@ -265,10 +341,36 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("Authorizations successfully removed");
             return ResponseEntity.ok(new UserResponse("Authorizations successfully removed"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to remove authorizations from user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to remove authorizations from user"));
         }
     }
 
@@ -283,10 +385,15 @@ public class UserService {
             return ResponseEntity.status(400).body(new ErrorResponse("Email service integration is not enabled"));
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             try {
                 emailUtility.sendAsyncEmail(user.getEmail(), EmailType.PASSWORD_RESET);
@@ -301,10 +408,18 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("Password reset email has been sent");
             return ResponseEntity.ok(new UserResponse("If an account exists, a password reset email has been sent"));
-        } catch (Exception ex) {
+        } catch(NoSuchElementException ex) {
             LOGGER.error("Failed to send password reset email: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.ok(new UserResponse("If an account exists, a password reset email has been sent"));
+        } catch(IllegalArgumentException ex) {
+            LOGGER.error("Failed to send password reset email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to send password reset email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to send password reset email"));
         }
     }
 
@@ -312,6 +427,7 @@ public class UserService {
      * Business logic for resetting a user's password
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> resetPassword(UserRequest userRequest) {
         LOGGER.info("Attempting to reset user's password");
 
@@ -319,6 +435,13 @@ public class UserService {
             return ResponseEntity.status(400).body(new ErrorResponse("Email service integration is not enabled"));
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if(userRequest.getNewPassword() == null || userRequest.getNewPassword().isBlank())
+                throw new IllegalArgumentException("New password is required");
+            if(userRequest.getEmail() == null || userRequest.getEmail().isBlank())
+                throw new IllegalArgumentException("Email is required");
+
             String authToken = getAuthToken();
 
             //Get the user, throw an exception if the username is not found
@@ -326,11 +449,11 @@ public class UserService {
                     .orElseThrow(() -> new UsernameNotFoundException("Requesting service account not found"));
 
             if(!requestingServiceAccount.getClientId().equals("email"))
-                throw new RuntimeException("Only the EMAIL service account can send reset password requests");
+                throw new AccessDeniedException("Only the EMAIL service account can send reset password requests");
 
             //Get the target user, throw an exception if the email is not found
             User user = userRepository.findByEmail(userRequest.getEmail())
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             user.setPassword(passwordEncoder.encode(userRequest.getNewPassword()));
             userRepository.save(user);
@@ -340,41 +463,85 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("Password reset success");
             return ResponseEntity.ok(new UserResponse("Password reset success"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to reset user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to reset user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to reset user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to reset user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to reset user password: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to reset user password: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to reset user password"));
         }
     }
     /**
      * Business logic for enabling a user
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> enableUser(UserRequest userRequest) {
         LOGGER.info("Attempting to enable user");
 
-        // Check if the User exists
-        Optional<User> userOptional = userRepository.findByEmail(userRequest.getEmail())
-                .or(() -> userRepository.findByUsername(userRequest.getUsername()));
+        try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
 
-        if (userOptional.isPresent()) {
-            if(userOptional.get().isEnabled()) {
-                LOGGER.warn("User is already enabled");
-                return ResponseEntity.status(400).body(new ErrorResponse("User is already enabled"));
+            // Check if the User exists
+            Optional<User> userOptional = userRepository.findByEmail(userRequest.getEmail())
+                    .or(() -> userRepository.findByUsername(userRequest.getUsername()));
+
+            if (userOptional.isPresent()) {
+                if(userOptional.get().isEnabled()) {
+                    LOGGER.warn("User is already enabled");
+                    return ResponseEntity.status(400).body(new ErrorResponse("User is already enabled"));
+                }
+
+                userOptional.get().setEnabled(true);
+                userRepository.save(userOptional.get());
+                // Send a telemetry event for user enablement
+                telemetryUtility.sendTelemetryEvent("user-enabled", Map.of("userId", userOptional.get().getId()));
+
+                LOGGER.info("User has been enabled");
+                return ResponseEntity.ok(new UserResponse("User has been enabled"));
             }
 
-            userOptional.get().setEnabled(true);
-            userRepository.save(userOptional.get());
-            // Send a telemetry event for user enablement
-            telemetryUtility.sendTelemetryEvent("user-enabled", Map.of("userId", userOptional.get().getId()));
-
-            LOGGER.info("User has been enabled");
-            return ResponseEntity.ok(new UserResponse("User has been enabled"));
+            // Handle the case where neither username nor email exists
+            LOGGER.error("Invalid user credentials");
+            return ResponseEntity.status(404).body(new ErrorResponse("User is not present"));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to enable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to enable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to enable user"));
         }
-
-        // Handle the case where neither username nor email exists
-        LOGGER.error("Invalid user credentials");
-        return ResponseEntity.status(404).body(new ErrorResponse("User is not present"));
     }
 
 
@@ -382,10 +549,16 @@ public class UserService {
      * Business logic for disabling a user
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> disableUser(UserRequest userRequest) {
         LOGGER.info("Attempting to disable user");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+
             String authToken = getAuthToken();
 
             //Get the user, throw an exception if the username is not found
@@ -395,28 +568,28 @@ public class UserService {
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             if(!user.isEnabled())
-                throw new RuntimeException("User is already disabled");
+                throw new IllegalArgumentException("User is already disabled");
 
             // Throw error if the target user is a SUPER user
             if(user.getRole() == Role.SUPER)
-                throw new RuntimeException("Super users cannot be disabled");
+                throw new IllegalArgumentException("Super users cannot be disabled");
 
             // If the target user is an ADMIN user, ensure the requesting user is either the target user or a SUPER user
             if(user.getRole() == Role.ADMIN && requestingUser.getRole() != Role.SUPER)
                 if(!requestingUser.getId().equals(user.getId()))
-                    throw new RuntimeException("ADMIN users can only be self disabled or by a SUPER user");
+                    throw new AccessDeniedException("ADMIN users can only be self disabled or by a SUPER user");
 
             // If the requesting user is not SUPER, ADMIN, or self, don't allow users to disable each other
             if(requestingUser.getRole() != Role.SUPER && requestingUser.getRole() != Role.ADMIN && !requestingUser.getId().equals(user.getId()))
-                throw new RuntimeException("Users can only be disabled by self, ADMIN, or SUPER users");
+                throw new AccessDeniedException("Users can only be disabled by self, ADMIN, or SUPER users");
 
             if(vpnserviceIntegration) {
                 String vpnToken = jwtService.generateServiceAccountToken(
                         serviceAccountRepository.findByClientId("auth")
-                                .orElseThrow(() -> new RuntimeException("Auth service account was not found")), false
+                                .orElseThrow(() -> new IllegalStateException("Auth service account was not found")), false
                 );
                 ResponseEntity<?> vpnResponse = vpnUtility.revokeUserDevices(user.getId(), vpnToken);
 
@@ -433,14 +606,56 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("User has been disabled");
             return ResponseEntity.ok(new UserResponse("User has been disabled"));
-        } catch(RestClientException ex) {
-            LOGGER.error("A downstream service was unavailable while disabling user: " + ex.getMessage());
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to disable user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(503).body(new ErrorResponse("Unable to disable user. Please try again later."));
-        } catch (Exception ex) {
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to disable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to disable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to disable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to disable user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(ResourceAccessException | HttpServerErrorException.ServiceUnavailable | HttpServerErrorException.GatewayTimeout ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service was unavailable while disabling user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(503).body(new ErrorResponse("Unable to disable user. Please try again later."));
+        } catch(HttpClientErrorException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service rejected the user disable request: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            int errorStatus = ex.getStatusCode().value();
+            if(errorStatus == 401)
+                return ResponseEntity.status(500).body(new ErrorResponse("Internal service authentication failed"));
+            if(errorStatus != 400 && errorStatus != 403 && errorStatus != 409)
+                errorStatus = 502;
+            return ResponseEntity.status(errorStatus).body(new ErrorResponse("A downstream service rejected the request"));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service failed while disabling user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("A downstream service returned an unexpected response"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to disable user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to disable user"));
         }
     }
 
@@ -448,10 +663,18 @@ public class UserService {
      * Business logic for deleting a user
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> deleteUser(UserRequest userRequest) {
         LOGGER.info("Attempting to delete user");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+            if(userRequest.getPassword() == null || userRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password is required");
+
             String authToken = getAuthToken();
 
             //Authenticate the user, throw an AuthenticationException if the username and password combination are incorrect
@@ -468,23 +691,25 @@ public class UserService {
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
-            if(user.getRole() == Role.SUPER && userRepository.countByRole(Role.SUPER) == 1)
-                throw new RuntimeException("The last SUPER user cannot be deleted");
+            if(user.getRole() == Role.SUPER && userRepository.countByRole(Role.SUPER) == 1) {
+                LOGGER.error("The last SUPER user cannot be deleted");
+                return ResponseEntity.status(409).body(new ErrorResponse("The last SUPER user cannot be deleted"));
+            }
 
             // If the target user is a SUPER user, ensure the requesting user is the target user
             if(user.getRole() == Role.SUPER && !requestingUser.getId().equals(user.getId()))
-                throw new RuntimeException("SUPER users can only be self-deleted");
+                throw new AccessDeniedException("SUPER users can only be self-deleted");
 
             // If the target user is an ADMIN user, ensure the requesting user is either the target user or a SUPER user
             if(user.getRole() == Role.ADMIN && requestingUser.getRole() != Role.SUPER)
                 if(!requestingUser.getId().equals(user.getId()))
-                    throw new RuntimeException("ADMIN users can only be self-deleted or by a SUPER user");
+                    throw new AccessDeniedException("ADMIN users can only be self-deleted or by a SUPER user");
 
             // If the requesting user is not SUPER, ADMIN, or self, don't allow users to delete each other
             if(requestingUser.getRole() != Role.SUPER && requestingUser.getRole() != Role.ADMIN && !requestingUser.getId().equals(user.getId()))
-                throw new RuntimeException("Users can only be deleted by self, ADMIN, or SUPER users");
+                throw new AccessDeniedException("Users can only be deleted by self, ADMIN, or SUPER users");
 
             if(fileserviceIntegration) {
                 LOGGER.debug("Attempting to delete user from all File collections");
@@ -497,7 +722,7 @@ public class UserService {
                 LOGGER.debug("Attempting to delete user from all Vault services");
                 String vaultToken = jwtService.generateServiceAccountToken(
                         serviceAccountRepository.findByClientId("auth")
-                                .orElseThrow(() -> new RuntimeException("Auth service account was not found")), false
+                                .orElseThrow(() -> new IllegalStateException("Auth service account was not found")), false
                 );
                 ResponseEntity<?> vaultResponse = vaultUtility.deleteUserFromAllServices(user.getUsername(), vaultToken);
 
@@ -507,7 +732,7 @@ public class UserService {
             if(vpnserviceIntegration) {
                 String vpnToken = jwtService.generateServiceAccountToken(
                         serviceAccountRepository.findByClientId("auth")
-                                .orElseThrow(() -> new RuntimeException("Auth service account was not found")), false
+                                .orElseThrow(() -> new IllegalStateException("Auth service account was not found")), false
                 );
                 ResponseEntity<?> vpnResponse = vpnUtility.revokeUserDevices(user.getId(), vpnToken);
 
@@ -523,14 +748,56 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("User successfully deleted");
             return ResponseEntity.ok(new UserResponse("User successfully deleted"));
-        } catch(RestClientException ex) {
-            LOGGER.error("A downstream service was unavailable while deleting user: " + ex.getMessage());
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(503).body(new ErrorResponse("Unable to delete user. Please try again later."));
-        } catch (Exception ex) {
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to delete user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(ResourceAccessException | HttpServerErrorException.ServiceUnavailable | HttpServerErrorException.GatewayTimeout ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service was unavailable while deleting user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(503).body(new ErrorResponse("Unable to delete user. Please try again later."));
+        } catch(HttpClientErrorException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service rejected the user delete request: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            int errorStatus = ex.getStatusCode().value();
+            if(errorStatus == 401)
+                return ResponseEntity.status(500).body(new ErrorResponse("Internal service authentication failed"));
+            if(errorStatus != 400 && errorStatus != 403 && errorStatus != 409)
+                errorStatus = 502;
+            return ResponseEntity.status(errorStatus).body(new ErrorResponse("A downstream service rejected the request"));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("A downstream service failed while deleting user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("A downstream service returned an unexpected response"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to delete user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to delete user"));
         }
     }
 
@@ -538,13 +805,23 @@ public class UserService {
      * Business logic for updating a user's email
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> updateEmail(UserRequest userRequest) {
         LOGGER.info("Attempting to update user's email address");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if(userRequest.getPassword() == null || userRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password is required");
+            if(userRequest.getNewEmail() == null || userRequest.getNewEmail().isBlank())
+                throw new IllegalArgumentException("New email is required");
+
             //Check if the email has already been registered
-            if (userRepository.findByEmail(userRequest.getNewEmail()).isPresent())
-                throw new RuntimeException("Email already registered");
+            if (userRepository.findByEmail(userRequest.getNewEmail()).isPresent()) {
+                LOGGER.error("Email already registered");
+                return ResponseEntity.status(409).body(new ErrorResponse("Email already registered"));
+            }
 
             String authToken = getAuthToken();
 
@@ -574,10 +851,26 @@ public class UserService {
             return ResponseEntity.ok()
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("refresh_token", refreshToken, true).toString())
                     .body(new UserResponse("Email successfully updated"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to update user email: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to update user email"));
         }
     }
 
@@ -585,13 +878,23 @@ public class UserService {
      * Business logic for updating a user's username
      * @return {@link ResponseEntity} with a {@link UserResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> updateUsername(UserRequest userRequest) {
         LOGGER.info("Attempting to update username for user");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if(userRequest.getPassword() == null || userRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password is required");
+            if(userRequest.getNewUsername() == null || userRequest.getNewUsername().isBlank())
+                throw new IllegalArgumentException("New username is required");
+
             // Check if the username has already been registered
-            if (userRepository.findByUsername(userRequest.getNewUsername()).isPresent())
-                throw new RuntimeException("Username already registered");
+            if (userRepository.findByUsername(userRequest.getNewUsername()).isPresent()) {
+                LOGGER.error("Username already registered");
+                return ResponseEntity.status(409).body(new ErrorResponse("Username already registered"));
+            }
 
             String authToken = getAuthToken();
 
@@ -623,10 +926,26 @@ public class UserService {
             return ResponseEntity.ok()
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("refresh_token", refreshToken, true).toString())
                     .body(new UserResponse("Username successfully updated"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to update username: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update username: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update username: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update username: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to update username"));
         }
     }
 
@@ -639,6 +958,13 @@ public class UserService {
         LOGGER.info("Attempting to update user's role");
 
         try {
+            if(userRequest == null)
+                throw new IllegalArgumentException("User request is required");
+            if((userRequest.getUsername() == null || userRequest.getUsername().isBlank()) && (userRequest.getEmail() == null || userRequest.getEmail().isBlank()))
+                throw new IllegalArgumentException("Username or email is required");
+            if(userRequest.getNewRole() == null)
+                throw new IllegalArgumentException("Role is required");
+
             String authToken = getAuthToken();
 
             //Get the user, throw an exception if the username is not found
@@ -648,23 +974,25 @@ public class UserService {
             //Get the target user, throw an exception if the username or email are not found
             User user = userRepository.findByUsername(userRequest.getUsername())
                     .or(() -> userRepository.findByEmail(userRequest.getEmail()))
-                    .orElseThrow(() -> new UsernameNotFoundException("Target user not found"));
+                    .orElseThrow(() -> new NoSuchElementException("Target user not found"));
 
             if(user.getRole() == Role.SUPER && userRequest.getNewRole() != Role.SUPER &&
-                    userRepository.findByRole(Role.SUPER).size() == 1)
-                throw new RuntimeException("The last SUPER user cannot be demoted");
+                    userRepository.findByRole(Role.SUPER).size() == 1) {
+                LOGGER.error("The last SUPER user cannot be demoted");
+                return ResponseEntity.status(409).body(new ErrorResponse("The last SUPER user cannot be demoted"));
+            }
 
             // If the target user is a SUPER user, ensure the requesting user is also a SUPER user
             if(user.getRole() == Role.SUPER && requestingUser.getRole() != Role.SUPER)
-                throw new RuntimeException("Only SUPER users can update roles of SUPER users");
+                throw new AccessDeniedException("Only SUPER users can update roles of SUPER users");
 
             // Only SUPER users can assign SUPER roles
             if(userRequest.getNewRole() == Role.SUPER && requestingUser.getRole() != Role.SUPER)
-                throw new RuntimeException("Only SUPER users can assign SUPER roles");
+                throw new AccessDeniedException("Only SUPER users can assign SUPER roles");
 
             // Only SUPER and ADMIN users can assign roles
             if(requestingUser.getRole() != Role.SUPER && requestingUser.getRole() != Role.ADMIN)
-                throw new RuntimeException("Only SUPER or ADMIN users can update roles");
+                throw new AccessDeniedException("Only SUPER or ADMIN users can update roles");
 
             //Append the authorizations and save
             user.setRole(userRequest.getNewRole());
@@ -678,10 +1006,36 @@ public class UserService {
             //Return a 200 response with a success message
             LOGGER.info("User role successfully updated");
             return ResponseEntity.ok(new UserResponse("User role successfully updated"));
-        } catch (Exception ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(401).body(new ErrorResponse("Invalid authentication credentials"));
+        } catch(AccessDeniedException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(403).body(new ErrorResponse(ex.getMessage()));
+        } catch(NoSuchElementException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to update user role: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to update user role: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to update user role"));
         }
     }
 
@@ -693,16 +1047,27 @@ public class UserService {
         LOGGER.info("Attempting to get user ID");
 
         try {
+            if(username == null || username.isBlank())
+                throw new IllegalArgumentException("Username is required");
+
             User user = userRepository.findByUsername(username)
-                    .orElseThrow(() -> new RuntimeException("No user exists with that username"));
+                    .orElseThrow(() -> new NoSuchElementException("No user exists with that username"));
 
             //Return a 200 response with the user's ID
             LOGGER.info("User Id retrieval success");
             return ResponseEntity.ok(user.getId());
-        } catch (Exception ex) {
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to fetch user id: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to fetch user id: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to fetch user id: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to fetch user id"));
         }
     }
 
@@ -711,14 +1076,18 @@ public class UserService {
 
         try {
             User user = userRepository.findFirstByRole(Role.SUPER)
-                    .orElseThrow(() -> new RuntimeException("No super user exists"));
+                    .orElseThrow(() -> new NoSuchElementException("No super user exists"));
 
             LOGGER.info("Super user ID retrieval success");
             return ResponseEntity.ok(user.getId());
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to fetch super user ID: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
         } catch(Exception ex) {
             LOGGER.error("Failed to fetch super user ID: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to fetch super user ID"));
         }
     }
 
@@ -730,9 +1099,12 @@ public class UserService {
         LOGGER.info("Attempting to query users");
 
         try {
+            if(query == null || query.isBlank())
+                throw new IllegalArgumentException("Query is required");
+
             User user = userRepository.findByUsername(query)
                     .or(() -> userRepository.findByEmail(query))
-                    .orElseThrow(() -> new RuntimeException("No user exists with that username or email address"));
+                    .orElseThrow(() -> new NoSuchElementException("No user exists with that username or email address"));
 
             UserResponse response = new UserResponse();
             response.setUserId(user.getId());
@@ -741,10 +1113,18 @@ public class UserService {
 
             LOGGER.info("User search success");
             return ResponseEntity.ok(response);
-        } catch (Exception ex) {
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to search users: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to search users: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to search users: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to search users"));
         }
     }
 
@@ -752,9 +1132,12 @@ public class UserService {
         LOGGER.info("Attempting to get admin user details");
 
         try {
+            if(query == null || query.isBlank())
+                throw new IllegalArgumentException("Query is required");
+
             User user = userRepository.findByUsername(query)
                     .or(() -> userRepository.findByEmail(query))
-                    .orElseThrow(() -> new RuntimeException("No user exists with that username or email address"));
+                    .orElseThrow(() -> new NoSuchElementException("No user exists with that username or email address"));
 
             UserResponse response = new UserResponse();
             response.setUserId(user.getId());
@@ -776,10 +1159,18 @@ public class UserService {
 
             LOGGER.info("Admin user details successfully retrieved");
             return ResponseEntity.ok(response);
-        } catch(Exception ex) {
+        } catch(NoSuchElementException ex) {
+            LOGGER.error("Failed to get admin user details: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(404).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to get admin user details: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get admin user details: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get admin user details"));
         }
     }
 
@@ -787,6 +1178,9 @@ public class UserService {
         LOGGER.info("Attempting to get list of user details by ids");
 
         try {
+            if(ids == null || ids.stream().anyMatch(java.util.Objects::isNull))
+                throw new IllegalArgumentException("User IDs and their entries are required");
+
             List<User> users = userRepository.findByIdIn(ids);
 
             List<UserResponse> response = users.stream()
@@ -800,18 +1194,24 @@ public class UserService {
 
             LOGGER.info("List of user details successfully compiled");
             return ResponseEntity.ok(response);
-        } catch (Exception ex) {
+        } catch(IllegalArgumentException ex) {
             LOGGER.error("Failed to get user details by IDs" + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            LOGGER.error("Failed to get user details by IDs" + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get user details by IDs"));
         }
     }
 
     private String getAuthToken() {
         ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        if(attributes == null)
+            throw new IllegalStateException("No request context available");
         String authorizationHeader = attributes.getRequest().getHeader("Authorization");
 
-        if(authorizationHeader != null && authorizationHeader.startsWith("Bearer "))
+        if(authorizationHeader != null && authorizationHeader.startsWith("Bearer ") && !authorizationHeader.substring(7).isBlank())
             return authorizationHeader.substring(7);
 
         Cookie[] cookies = attributes.getRequest().getCookies();
@@ -822,6 +1222,6 @@ public class UserService {
             }
         }
 
-        throw new RuntimeException("Access token was not found");
+        throw new BadCredentialsException("Access token was not found");
     }
 }

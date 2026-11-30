@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.HttpClientErrorException;
 
 /**
  * Utility for sending API requests to the VaultService
@@ -48,11 +49,17 @@ public class VaultUtility {
         String url = "http://vault-service:6020/api/vault/delete-user-from-all-services";
 
         LOGGER.debug("Vault API request creation complete, attempting to send request");
-        return restTemplate.exchange(
-                url,
-                HttpMethod.POST,
-                requestEntity,
-                String.class
-        );
+        try {
+            return restTemplate.exchange(
+                    url,
+                    HttpMethod.POST,
+                    requestEntity,
+                    String.class
+            );
+        } catch(HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden ex) {
+            LOGGER.error("Vault service rejected Auth service credentials: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            throw new IllegalStateException("Vault service rejected Auth service credentials", ex);
+        }
     }
 }

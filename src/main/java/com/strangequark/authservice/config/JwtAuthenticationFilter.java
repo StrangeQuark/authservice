@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectWriter;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.strangequark.authservice.error.ErrorResponse;
 import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -22,6 +23,8 @@ import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.authentication.AuthenticationServiceException;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -177,6 +180,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         } catch (ExpiredJwtException expiredJwtException) {
             LOGGER.error("JWT is expired when trying to doFilterInteral, sending failure response");
+            LOGGER.debug("Stack trace: ", expiredJwtException);
+            SecurityContextHolder.clearContext();
 
             //Create JSON for response body
             ObjectWriter objectWriter = new ObjectMapper().registerModule(new JavaTimeModule()).writer().withDefaultPrettyPrinter();
@@ -186,6 +191,28 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             response.setStatus(401);
 
             //Return error response with message
+            response.setContentType("application/json");
+            response.setCharacterEncoding("UTF-8");
+            response.getWriter().write(responseBody);
+            response.getWriter().flush();
+        } catch(AuthenticationServiceException ex) {
+            LOGGER.error("Failed to authenticate request: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            SecurityContextHolder.clearContext();
+            ObjectWriter objectWriter = new ObjectMapper().registerModule(new JavaTimeModule()).writer().withDefaultPrettyPrinter();
+            String responseBody = objectWriter.writeValueAsString(new ErrorResponse("Authentication service is unavailable"));
+            response.setStatus(500);
+            response.setContentType("application/json");
+            response.setCharacterEncoding("UTF-8");
+            response.getWriter().write(responseBody);
+            response.getWriter().flush();
+        } catch(JwtException | AuthenticationException ex) {
+            LOGGER.error("Failed to authenticate request: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            SecurityContextHolder.clearContext();
+            ObjectWriter objectWriter = new ObjectMapper().registerModule(new JavaTimeModule()).writer().withDefaultPrettyPrinter();
+            String responseBody = objectWriter.writeValueAsString(new ErrorResponse("Invalid authentication credentials"));
+            response.setStatus(401);
             response.setContentType("application/json");
             response.setCharacterEncoding("UTF-8");
             response.getWriter().write(responseBody);
