@@ -7,8 +7,6 @@ import com.strangequark.authservice.serviceaccount.ServiceAccountRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -46,25 +44,25 @@ public class AuthUtility {
 
             //Get the service account, throw an exception if the clientId is not found
             ServiceAccount serviceAccount = serviceAccountRepository.findByClientId(serviceAccountRequest.getClientId())
-                    .orElseThrow(() -> new UsernameNotFoundException("Service account not found"));
+                    .orElseThrow(() -> new IllegalStateException("Auth service account not found"));
 
             if(!passwordEncoder.matches(serviceAccountRequest.getClientPassword(), serviceAccount.getClientPassword()))
-                throw new BadCredentialsException("Invalid service account credentials");
+                throw new IllegalStateException("Auth service account credentials are invalid");
 
             LOGGER.debug("Service account found, creating access token");
 
             //Create a JWT token to authenticate the service account
             String accessToken = jwtService.generateServiceAccountToken(serviceAccount, false);
 
-            if(accessToken == null)
-                throw new RuntimeException("jwtToken not found in authentication response");
+            if(accessToken == null || accessToken.isBlank())
+                throw new IllegalStateException("jwtToken not found in authentication response");
 
             LOGGER.debug("Service account authentication success");
             return accessToken;
         } catch (Exception ex) {
             LOGGER.error("Failed to authenticate service account: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return null;
+            throw ex;
         }
     }
 }

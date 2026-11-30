@@ -25,6 +25,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.security.authentication.AuthenticationServiceException;
 
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -103,25 +107,32 @@ public class AuthenticationService {
         LOGGER.info("Attempting to register user");
 
         try {
+            if(registrationRequest == null)
+                throw new IllegalArgumentException("Registration request is required");
+
             //Null checks
-            if(registrationRequest.getUsername() == null || registrationRequest.getUsername().isEmpty())
-                throw new RuntimeException("Username cannot be empty or null");
-            if(registrationRequest.getEmail() == null || registrationRequest.getEmail().isEmpty())
-                throw new RuntimeException("Email cannot be empty or null");
-            if(registrationRequest.getPassword() == null || registrationRequest.getPassword().isEmpty())
-                throw new RuntimeException("Password cannot be empty or null");
+            if(registrationRequest.getUsername() == null || registrationRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username cannot be empty or null");
+            if(registrationRequest.getEmail() == null || registrationRequest.getEmail().isBlank())
+                throw new IllegalArgumentException("Email cannot be empty or null");
+            if(registrationRequest.getPassword() == null || registrationRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password cannot be empty or null");
 
             Invitation invitation = null;
             if(INVITE_ONLY)
                 invitation = invitationService.getValidInvitation(registrationRequest.getEmail(), registrationRequest.getInviteToken());
 
             //Check if the username has already been registered
-            if (userRepository.findByUsername(registrationRequest.getUsername()).isPresent())
-                throw new RuntimeException("Username already registered");
+            if (userRepository.findByUsername(registrationRequest.getUsername()).isPresent()) {
+                LOGGER.error("Username already registered");
+                return ResponseEntity.status(409).body(new ErrorResponse("Username already registered"));
+            }
 
             //Check if the email has already been registered
-            if (userRepository.findByEmail(registrationRequest.getEmail()).isPresent())
-                throw new RuntimeException("Email already registered");
+            if (userRepository.findByEmail(registrationRequest.getEmail()).isPresent()) {
+                LOGGER.error("Email already registered");
+                return ResponseEntity.status(409).body(new ErrorResponse("Email already registered"));
+            }
 
             LOGGER.debug("Attempting to build user object");
 
@@ -136,7 +147,7 @@ public class AuthenticationService {
                 LOGGER.debug("Attempting to send registration email");
                 ResponseEntity<?> response = emailUtility.sendEmail(registrationRequest.getEmail(), EmailType.REGISTER);
 
-                if(response.getStatusCode().value() != 200)
+                if(response == null || response.getStatusCode().value() != 200)
                     throw new RestClientException("Unable to send registration email");
             }
 
@@ -151,16 +162,31 @@ public class AuthenticationService {
             //Return a 200 response with a JWT token
             LOGGER.info("User successfully created");
             return ResponseEntity.ok(new RegistrationResponse(""));
-        } catch(RestClientException ex) {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            LOGGER.error("Unable to send registration email: " + ex.getMessage());
-            LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(503).body(new ErrorResponse("Unable to send registration email. Please try again later."));
-        } catch (Exception ex) {
+        } catch(IllegalArgumentException ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to register user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(ResourceAccessException | HttpServerErrorException.ServiceUnavailable | HttpServerErrorException.GatewayTimeout ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Unable to send registration email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(503).body(new ErrorResponse("Unable to send registration email. Please try again later."));
+        } catch(HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Email service rejected Auth service credentials: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Internal service authentication failed"));
+        } catch(RestClientException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Unable to send registration email: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(502).body(new ErrorResponse("Email service returned an unexpected response"));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to register user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to register user"));
         }
     }
 
@@ -169,10 +195,18 @@ public class AuthenticationService {
      * @param authenticationRequest
      * @return {@link ResponseEntity} with a {@link AuthenticationResponse} if successful, otherwise return with an {@link ErrorResponse}
      */
+    @Transactional
     public ResponseEntity<?> authenticate(AuthenticationRequest authenticationRequest) {
         LOGGER.info("Attempting to authenticate request");
 
         try {
+            if(authenticationRequest == null)
+                throw new IllegalArgumentException("Request is required");
+            if(authenticationRequest.getUsername() == null || authenticationRequest.getUsername().isBlank())
+                throw new IllegalArgumentException("Username is required");
+            if(authenticationRequest.getPassword() == null || authenticationRequest.getPassword().isBlank())
+                throw new IllegalArgumentException("Password is required");
+
             //Authenticate the user, throw an AuthenticationException if the username and password combination are incorrect
             authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(
                             authenticationRequest.getUsername(),
@@ -201,10 +235,26 @@ public class AuthenticationService {
             return ResponseEntity.ok()
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("refresh_token", refreshToken, true).toString())
                     .body(new AuthenticationResponse());
-        } catch (AuthenticationException ex) {
+        } catch(AuthenticationServiceException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to authenticate user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Authentication service is unavailable"));
+        } catch(AuthenticationException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to authenticate user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(401).body(new ErrorResponse(ex.getMessage()));
+        } catch(IllegalArgumentException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to authenticate user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to authenticate user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to authenticate user"));
         }
     }
 }

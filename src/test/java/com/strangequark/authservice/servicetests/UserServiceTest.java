@@ -269,7 +269,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.deleteUser(userRequest);
 
-        Assertions.assertEquals(503, response.getStatusCode().value());
+        Assertions.assertEquals(502, response.getStatusCode().value());
         Assertions.assertTrue(userRepository.findByUsername(testUser.getUsername()).isPresent());
 
         when(fileUtility.deleteUserFromAllCollections(anyString(), anyString()))
@@ -292,7 +292,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.deleteUser(userRequest);
 
-        Assertions.assertEquals(503, response.getStatusCode().value());
+        Assertions.assertEquals(502, response.getStatusCode().value());
         Assertions.assertTrue(userRepository.findByUsername(testUser.getUsername()).isPresent());
 
         when(vaultUtility.deleteUserFromAllServices(anyString(), anyString()))
@@ -314,7 +314,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.deleteUser(userRequest);
 
-        Assertions.assertEquals(400, response.getStatusCode().value());
+        Assertions.assertEquals(409, response.getStatusCode().value());
         Assertions.assertTrue(userRepository.findByUsername(testSuper.getUsername()).isPresent());
     }
 
@@ -380,7 +380,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.updateRole(userRequest);
 
-        Assertions.assertEquals(400, response.getStatusCode().value());
+        Assertions.assertEquals(403, response.getStatusCode().value());
         Assertions.assertEquals(Role.ADMIN, userRepository.findByUsername(testAdmin.getUsername()).get().getRole());
     }
 
@@ -394,7 +394,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.updateRole(userRequest);
 
-        Assertions.assertEquals(400, response.getStatusCode().value());
+        Assertions.assertEquals(403, response.getStatusCode().value());
         Assertions.assertEquals(Role.USER, userRepository.findByUsername(testUser.getUsername()).get().getRole());
     }
 
@@ -422,7 +422,7 @@ public class UserServiceTest extends BaseServiceTest {
 
         ResponseEntity<?> response = userService.updateRole(userRequest);
 
-        Assertions.assertEquals(400, response.getStatusCode().value());
+        Assertions.assertEquals(409, response.getStatusCode().value());
         Assertions.assertEquals(Role.SUPER, userRepository.findByUsername(testSuper.getUsername()).get().getRole());
     }
 

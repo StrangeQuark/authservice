@@ -9,6 +9,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.JwtException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -93,6 +94,9 @@ public class JwtService {
      * @return The Claims contained in the JWT token
      */
     private Claims extractAllClaims(String jwtToken, boolean isRefreshToken) {
+        if(jwtToken == null || jwtToken.isBlank())
+            throw new JwtException("JWT token is required");
+
         Claims claims = Jwts
                 .parserBuilder()
                 .setSigningKey(getPublicKey())
@@ -101,11 +105,11 @@ public class JwtService {
                 .parseClaimsJws(jwtToken)
                 .getBody();
 
-        if(!claims.get("tokenType", String.class).equals(isRefreshToken ? "REFRESH" : "ACCESS"))
-            throw new RuntimeException("JWT token type is invalid");
+        if(!(isRefreshToken ? "REFRESH" : "ACCESS").equals(claims.get("tokenType", String.class)))
+            throw new JwtException("JWT token type is invalid");
 
         if(claims.getId() == null || claims.get("principalId", String.class) == null)
-            throw new RuntimeException("JWT is missing required claims");
+            throw new JwtException("JWT is missing required claims");
 
         return claims;
     }

@@ -6,6 +6,7 @@ import com.strangequark.authservice.error.ErrorResponse;
 import com.strangequark.authservice.user.User;
 import com.strangequark.authservice.user.UserRepository;
 import com.strangequark.authservice.utility.TelemetryUtility;
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -18,6 +19,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import java.util.Map;
 
 
@@ -75,7 +79,7 @@ public class AccessService {
 
             //Verify the refresh token against the User's refresh token
             if(user.getRefreshToken() == null || !user.getRefreshToken().equals(refreshToken))
-                        throw new RuntimeException("Refresh token is invalid");
+                        throw new BadCredentialsException("Refresh token is invalid");
 
             //Create JWT tokens to authenticate the user
             String newRefreshToken = jwtService.generateToken(user, true);
@@ -92,13 +96,20 @@ public class AccessService {
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("refresh_token", newRefreshToken, true).toString())
                     .header(HttpHeaders.SET_COOKIE, jwtService.buildTokenCookie("access_token", accessToken, false).toString())
                     .body(new AuthenticationResponse(accessToken));
-        } catch (Exception ex) {
+        } catch(AuthenticationException | JwtException ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to serve access token: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(401).body(new ErrorResponse(ex.getMessage()));
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to serve access token: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to serve access token"));
         }
     }
 
+    @Transactional
     public ResponseEntity<?> logout() {
         LOGGER.info("Attempting to logout user");
 
@@ -111,9 +122,17 @@ public class AccessService {
                 user.setRefreshToken(null);
                 userRepository.save(user);
             }
-        } catch (Exception ex) {
+        } catch(AuthenticationException | JwtException ex) {
             LOGGER.error("Failed to logout user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
+        } catch(Exception ex) {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            LOGGER.error("Failed to logout user: " + ex.getMessage());
+            LOGGER.debug("Stack trace: ", ex);
+            return ResponseEntity.status(500)
+                    .header(HttpHeaders.SET_COOKIE, jwtService.clearTokenCookie("refresh_token").toString())
+                    .header(HttpHeaders.SET_COOKIE, jwtService.clearTokenCookie("access_token").toString())
+                    .body(new ErrorResponse("Failed to logout user"));
         }
 
         return ResponseEntity.ok()
@@ -123,10 +142,13 @@ public class AccessService {
     }
 
     private String getRefreshToken() {
-        HttpServletRequest request = ((ServletRequestAttributes) RequestContextHolder.currentRequestAttributes()).getRequest();
+        ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        if(attributes == null)
+            throw new IllegalStateException("No request context available");
+        HttpServletRequest request = attributes.getRequest();
         String authorizationHeader = request.getHeader("Authorization");
 
-        if(authorizationHeader != null && authorizationHeader.startsWith("Bearer "))
+        if(authorizationHeader != null && authorizationHeader.startsWith("Bearer ") && !authorizationHeader.substring(7).isBlank())
             return authorizationHeader.substring(7);
 
         if(request.getCookies() != null) {
@@ -136,6 +158,6 @@ public class AccessService {
             }
         }
 
-        throw new RuntimeException("Refresh token was not found");
+        throw new BadCredentialsException("Refresh token was not found");
     }
 }

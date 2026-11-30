@@ -24,7 +24,7 @@ public class AuthorizationService {
         } catch(Exception ex) {
             LOGGER.error("Failed to get authorizations: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
+            return ResponseEntity.status(500).body(new ErrorResponse("Failed to get authorizations"));
         }
     }
 }
