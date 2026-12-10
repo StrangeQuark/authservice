@@ -16,7 +16,7 @@ public class Invitation {
     @GeneratedValue
     private UUID id;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 512)
     @Convert(converter = StringEncryptDecryptConverter.class)
     private String email;
 

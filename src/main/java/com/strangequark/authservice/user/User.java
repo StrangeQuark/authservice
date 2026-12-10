@@ -61,7 +61,7 @@ public class User implements UserDetails {
     /**
      * A unique email address for each user
      */
-    @Column(nullable = false, unique = true)
+    @Column(nullable = false, unique = true, length = 512)
     @Convert(converter = StringEncryptDecryptConverter.class)
     private String email;
 
@@ -81,7 +81,7 @@ public class User implements UserDetails {
      * Refresh JWT token
      */
     @Convert(converter = StringEncryptDecryptConverter.class)
-    @Column(length = 2048)
+    @Column(columnDefinition = "TEXT")
     private String refreshToken;
 
     /**
