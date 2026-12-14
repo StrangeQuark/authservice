@@ -6,7 +6,7 @@ services:
       - authdb-network
       - auth-redis-network
     ports:
-      - "6001:6001"
+      - "${SERVER_PORT}:${SERVER_PORT}"
     container_name: auth-service
     restart: unless-stopped
     read_only: true
@@ -78,7 +78,7 @@ services:
     volumes:
       - ${INITIAL_SUPER_CREDENTIALS_DIRECTORY:-./bootstrap-credentials}:/bootstrap
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:6001/api/auth/health" ]
+      test: [ "CMD", "curl", "-f", "http://localhost:${SERVER_PORT}/api/auth/health" ]
       interval: 10s
       timeout: 5s
       retries: 20
