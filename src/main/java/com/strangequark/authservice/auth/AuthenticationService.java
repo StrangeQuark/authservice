@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -24,10 +25,13 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.HttpClientErrorException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.authentication.AuthenticationServiceException;
 
 import java.util.LinkedHashSet;
@@ -140,16 +144,8 @@ public class AuthenticationService {
             User user = new User(registrationRequest.getUsername(), registrationRequest.getEmail(), Role.USER,
                     true, new LinkedHashSet<>(), passwordEncoder.encode(registrationRequest.getPassword()));
 
-            if(emailserviceIntegration) {
+            if(emailserviceIntegration)
                 user.setEnabled(false);
-
-                //Send an email so the user can enable their account
-                LOGGER.debug("Attempting to send registration email");
-                ResponseEntity<?> response = emailUtility.sendEmail(registrationRequest.getEmail(), EmailType.REGISTER);
-
-                if(response == null || response.getStatusCode().value() != 200)
-                    throw new RestClientException("Unable to send registration email");
-            }
 
             //Save the user to the database
             LOGGER.debug("Saving user to database");
@@ -159,6 +155,37 @@ public class AuthenticationService {
             // Send a telemetry event for user registration
             telemetryUtility.sendTelemetryEvent("user-register", Map.of("userId", user.getId()));
 
+            if(emailserviceIntegration) {
+                String email = user.getEmail();
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        String errorMessage = "Account created, but the activation email could not be sent";
+
+                        try {
+                            //Send an email so the user can enable their account
+                            LOGGER.debug("Attempting to send registration email");
+                            ResponseEntity<?> response = emailUtility.sendEmail(email, EmailType.REGISTER);
+
+                            if(response == null || response.getStatusCode().value() != 200)
+                                throw new RestClientException("Unable to send registration email");
+                        } catch(ResourceAccessException | HttpServerErrorException.ServiceUnavailable | HttpServerErrorException.GatewayTimeout ex) {
+                            LOGGER.error(errorMessage, ex);
+                            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, errorMessage, ex);
+                        } catch(HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden ex) {
+                            LOGGER.error(errorMessage, ex);
+                            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, errorMessage, ex);
+                        } catch(RestClientException ex) {
+                            LOGGER.error(errorMessage, ex);
+                            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, errorMessage, ex);
+                        } catch(RuntimeException ex) {
+                            LOGGER.error(errorMessage, ex);
+                            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, errorMessage, ex);
+                        }
+                    }
+                });
+            }
+
             //Return a 200 response with a JWT token
             LOGGER.info("User successfully created");
             return ResponseEntity.ok(new RegistrationResponse(""));
@@ -167,21 +194,6 @@ public class AuthenticationService {
             LOGGER.error("Failed to register user: " + ex.getMessage());
             LOGGER.debug("Stack trace: ", ex);
             return ResponseEntity.status(400).body(new ErrorResponse(ex.getMessage()));
-        } catch(ResourceAccessException | HttpServerErrorException.ServiceUnavailable | HttpServerErrorException.GatewayTimeout ex) {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            LOGGER.error("Unable to send registration email: " + ex.getMessage());
-            LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(503).body(new ErrorResponse("Unable to send registration email. Please try again later."));
-        } catch(HttpClientErrorException.Unauthorized | HttpClientErrorException.Forbidden ex) {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            LOGGER.error("Email service rejected Auth service credentials: " + ex.getMessage());
-            LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(500).body(new ErrorResponse("Internal service authentication failed"));
-        } catch(RestClientException ex) {
-            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
-            LOGGER.error("Unable to send registration email: " + ex.getMessage());
-            LOGGER.debug("Stack trace: ", ex);
-            return ResponseEntity.status(502).body(new ErrorResponse("Email service returned an unexpected response"));
         } catch(Exception ex) {
             TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
             LOGGER.error("Failed to register user: " + ex.getMessage());

@@ -21,9 +21,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -121,9 +123,13 @@ public class DownstreamErrorResponseTest extends BaseServiceTest {
     }
 
     private void assertRegistrationFailure(int status) {
-        RegistrationRequest request = new RegistrationRequest("newUser", "new@test.invalid", "password");
-        Assertions.assertEquals(status, authenticationService.register(request).getStatusCode().value());
-        Assertions.assertTrue(userRepository.findByUsername("newUser").isEmpty());
+        String username = "newUser-" + UUID.randomUUID();
+        RegistrationRequest request = new RegistrationRequest(username, username + "@test.invalid", "password");
+        ResponseStatusException exception = Assertions.assertThrows(ResponseStatusException.class,
+                () -> authenticationService.register(request));
+
+        Assertions.assertEquals(status, exception.getStatusCode().value());
+        Assertions.assertFalse(userRepository.findByUsername(username).orElseThrow().isEnabled());
     }
 
     private HttpServerErrorException serverFailure(HttpStatus status) {
