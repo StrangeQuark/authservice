@@ -13,7 +13,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -24,6 +27,8 @@ import static org.mockito.Mockito.when;
 public class AuthenticationServiceTest extends BaseServiceTest{
     @Autowired
     private AuthenticationService authenticationService;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
     @MockitoBean
     private EmailUtility emailUtility;
 
@@ -38,11 +43,28 @@ public class AuthenticationServiceTest extends BaseServiceTest{
     void registerTest() {
         RegistrationRequest request = new RegistrationRequest("registerTestUser", "registerTest@test.com", "registerPassword");
 
-        ResponseEntity<?> response =  authenticationService.register(request);
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            ResponseEntity<?> response = authenticationService.register(request);
+            Assertions.assertEquals(200, response.getStatusCode().value());
+            verify(emailUtility, never()).sendEmail(request.getEmail(), EmailType.REGISTER);
+        });
 
-        Assertions.assertEquals(200, response.getStatusCode().value());
-        User user = userRepository.findByUsername(request.getUsername()).get();
+        verify(emailUtility).sendEmail(request.getEmail(), EmailType.REGISTER);
+        User user = userRepository.findByUsername(request.getUsername()).orElseThrow();
         Assertions.assertFalse(user.isEnabled());
+    }
+
+    @Test
+    void registerDoesNotSendEmailOnRollbackTest() {
+        RegistrationRequest request = new RegistrationRequest("rolledBackUser", "rolledBack@test.com", "registerPassword");
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            Assertions.assertEquals(200, authenticationService.register(request).getStatusCode().value());
+            status.setRollbackOnly();
+        });
+
+        verify(emailUtility, never()).sendEmail(request.getEmail(), EmailType.REGISTER);
+        Assertions.assertTrue(userRepository.findByUsername(request.getUsername()).isEmpty());
     }
 
     @Test
@@ -52,10 +74,11 @@ public class AuthenticationServiceTest extends BaseServiceTest{
 
         RegistrationRequest request = new RegistrationRequest("failedRegisterUser", "failedRegister@test.com", "registerPassword");
 
-        ResponseEntity<?> response = authenticationService.register(request);
+        ResponseStatusException exception = Assertions.assertThrows(ResponseStatusException.class,
+                () -> authenticationService.register(request));
 
-        Assertions.assertEquals(503, response.getStatusCode().value());
-        Assertions.assertTrue(userRepository.findByUsername(request.getUsername()).isEmpty());
+        Assertions.assertEquals(503, exception.getStatusCode().value());
+        Assertions.assertFalse(userRepository.findByUsername(request.getUsername()).orElseThrow().isEnabled());
     }
 
     @Test
