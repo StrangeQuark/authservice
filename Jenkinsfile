@@ -73,40 +73,14 @@ pipeline {
                             '''
                         }
                     } else {
-                    try {
-                        sh "docker compose --env-file authservice.env up --build -d"
-
-                        def maxRetries = 4 * 10
-                        def retryInterval = 15
-                        def success = false
-
-                        for (int i = 0; i < maxRetries; i++) {
-                            try {
-                                echo "Health check attempt ${i + 1}..."
-                                def healthResponse = httpRequest(
-                                    url: 'http://localhost:6001/api/auth/health',
-                                    validResponseCodes: '200'
-                                )
-                                echo "App is healthy: ${healthResponse.status}"
-                                success = true
-                                break
-                            } catch (err) {
-                                echo "Health check failed, retrying in ${retryInterval} seconds..."
-                                sleep(retryInterval)
-                            }
+                        try {
+                            sh "docker compose --env-file authservice.env up --build -d --wait --wait-timeout 600"
+                            echo "Compose startup checks passed."
+                        } catch (ex) {
+                            echo "Unexpected failure: ${ex.getMessage()}"
+                            sh(returnStatus: true, script: "docker compose --env-file authservice.env down")
+                            throw ex
                         }
-
-                        if (!success) {
-                            echo "Health check ultimately failed. Tearing down containers."
-                            sh "docker compose down"
-                            error("Deployment failed: service not healthy.")
-                        }
-
-                    } catch (ex) {
-                        echo "Unexpected failure: ${ex.getMessage()}"
-                        sh "docker compose down"
-                        error("Deployment crashed.")
-                    }
                     }
                 }
             }
